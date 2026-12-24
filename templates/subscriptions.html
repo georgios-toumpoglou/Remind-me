@@ -262,7 +262,7 @@
         .modal-content  { border-radius: 14px; border: none; }
         .modal-header   { background-color: var(--cyan); border-radius: 14px 14px 0 0; border-bottom: none; padding: 20px 24px 16px; }
         .modal-title    { font-weight: 800; font-size: 1.2rem; color: var(--white); }
-        .btn-close      { filter: brightness(0) invert(1); }
+        .modal .btn-close { filter: brightness(0) invert(1); }
         .modal-body     { padding: 24px; }
         .form-label     { font-weight: 600; font-size: 0.9rem; color: var(--dark); margin-bottom: 4px; }
         .form-control, .form-select {
@@ -414,22 +414,22 @@
                             <p class="detail-row"><strong>Renewal Date:</strong> {{ sub.renewal_date.strftime('%d/%m/%Y') }}</p>
                             <p class="detail-row"><strong>Auto-Renew:</strong> {{ 'ON' if sub.auto_renew else 'OFF' }}</p>
                             <p class="detail-row"><strong>Status:</strong> {{ sub.status | capitalize }}</p>
-                            <p class="detail-row"><strong>Remind me:</strong> {{ sub.reminder_days }} days before</p>
+                            <p class="detail-row"><strong>Remind me:</strong> {{ sub.reminder_days }} day{{ 's' if sub.reminder_days != 1 else '' }} before</p>
                             <p class="detail-row notes-row"><strong>Notes:</strong> {{ sub.notes if sub.notes else '—' }}</p>
                         </div>
                     </div>
 
                     <div class="acc-actions">
                         <button class="btn-edit"
-                                onclick="openEditModal({{ sub.id }}, '{{ sub.name }}', '{{ sub.category }}', '{{ sub.billing_cycle }}', {{ sub.cost }}, '{{ sub.renewal_date }}', {{ sub.auto_renew | lower }}, '{{ sub.status }}', {{ sub.reminder_days }}, '{{ sub.notes or '' }}')">
+                                onclick='openEditModal({{ sub.id }}, {{ sub.name | tojson }}, "{{ sub.category }}", "{{ sub.billing_cycle }}", {{ sub.cost }}, "{{ sub.renewal_date }}", {{ sub.auto_renew | lower }}, "{{ sub.status }}", {{ sub.reminder_days }}, {{ (sub.notes or "") | tojson }})'>
                             <i class="bi bi-pencil-fill me-1"></i>Edit
                         </button>
                         {% if sub.status == 'expired' %}
-                        <button class="btn-renew" onclick="openRenewModal({{ sub.id }}, '{{ sub.name }}')">
+                        <button class="btn-renew" onclick='openRenewModal({{ sub.id }}, {{ sub.name | tojson }})'>
                             <i class="bi bi-arrow-clockwise me-1"></i>Renew
                         </button>
                         {% endif %}
-                        <button class="btn-delete" onclick="openDeleteModal({{ sub.id }}, '{{ sub.name }}')">
+                        <button class="btn-delete" onclick='openDeleteModal({{ sub.id }}, {{ sub.name | tojson }})'>
                             <i class="bi bi-trash me-1"></i>Delete
                         </button>
                     </div>
@@ -552,30 +552,37 @@
                         <div class="col-12 col-md-6">
                             {{ form_edit.name.label(class="form-label") }}
                             {{ form_edit.name(class="form-control") }}
+                            {% for error in form_edit.name.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.category.label(class="form-label") }}
                             {{ form_edit.category(class="form-select") }}
+                            {% for error in form_edit.category.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.billing_cycle.label(class="form-label") }}
                             {{ form_edit.billing_cycle(class="form-select") }}
+                            {% for error in form_edit.billing_cycle.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.cost.label(class="form-label") }}
                             {{ form_edit.cost(class="form-control") }}
+                            {% for error in form_edit.cost.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.renewal_date.label(class="form-label") }}
                             {{ form_edit.renewal_date(class="form-control") }}
+                            {% for error in form_edit.renewal_date.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.reminder_days.label(class="form-label") }}
                             {{ form_edit.reminder_days(class="form-select") }}
+                            {% for error in form_edit.reminder_days.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.status.label(class="form-label") }}
                             {{ form_edit.status(class="form-select") }}
+                            {% for error in form_edit.status.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6 d-flex align-items-center gap-2 mt-2">
                             {{ form_edit.auto_renew(class="form-check-input") }}
@@ -678,6 +685,10 @@
     function openEditModal(id, name, category, billing, cost, renewal, autoRenew, status, reminderDays, notes) {
         const form = document.getElementById('editSubForm');
         form.action = '/subscriptions/edit/' + id;
+        // Remove error messages left over from a previous failed save
+        form.querySelectorAll('.field-error').forEach(el => el.remove());
+        // "Expired" is a valid choice only for entries that have already expired
+        form.querySelector('[name="status"] option[value="expired"]').hidden = status !== 'expired';
 
         form.querySelector('[name="name"]').value          = name;
         form.querySelector('[name="cost"]').value          = cost;
@@ -716,11 +727,13 @@
         const billingSelect = document.querySelector('#addSubModal [name="billing_cycle"]');
         const costHint      = document.getElementById('costHint');
         if (billingSelect && costHint) {
-            billingSelect.addEventListener('change', function () {
-                costHint.textContent = this.value === 'yearly'
+            const updateHint = function () {
+                costHint.textContent = billingSelect.value === 'yearly'
                     ? 'Total amount charged once a year'
                     : 'Amount charged every month';
-            });
+            };
+            billingSelect.addEventListener('change', updateHint);
+            updateHint();  // also correct when the modal re-opens after an error
         }
     });
 

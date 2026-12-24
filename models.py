@@ -28,7 +28,7 @@ class User(UserMixin, db.Model):
         id            : Primary key, auto-incremented.
         name          : Display name provided at registration.
         email         : Unique email address used for login and notifications.
-        password      : Hashed password (Werkzeug PBKDF2-SHA256).
+        password      : Hashed password (Werkzeug scrypt).
         currency      : Preferred currency (EUR/USD/GBP) — set once at registration,
                         applied to all subscription cost calculations and summary cards.
 
@@ -91,9 +91,9 @@ class Subscription(db.Model):
     def is_expired(self):
         """
         Returns True if the renewal date has passed and auto-renew is disabled.
-        Used by the dashboard to automatically mark subscriptions as expired.
+        Used by refresh_entries() to automatically mark subscriptions as expired.
         """
-        return not self.auto_renew and self.renewal_date <= date.today()
+        return not self.auto_renew and self.renewal_date < date.today()
 
 
 # ── FreeTrial ──────────────────────────────────────────────────────────────────
@@ -113,7 +113,7 @@ class FreeTrial(db.Model):
         start_date    : Date the trial started.
         expiry_date   : Date the trial ends (start_date + trial_days).
         cost_after    : Amount that will be charged if not canceled.
-        status        : Current state — 'active', 'canceled', or 'converted'.
+        status        : Current state — 'active', 'canceled', 'converted', or 'expired'.
         reminder_days : How many days before expiry_date to send an email alert.
 
     Properties:
@@ -129,14 +129,14 @@ class FreeTrial(db.Model):
     start_date    = db.Column(db.Date,        nullable=False, default=date.today)
     expiry_date   = db.Column(db.Date,        nullable=False)
     cost_after    = db.Column(db.Float,       nullable=True)                       # None if free after trial
-    status        = db.Column(db.String(10),  nullable=False, default='active')    # 'active' | 'canceled' | 'converted'
+    status        = db.Column(db.String(10),  nullable=False, default='active')    # 'active' | 'canceled' | 'converted' | 'expired'
     reminder_days = db.Column(db.Integer,     nullable=False, default=3)           # default 3 days — trials are urgent
 
     @property
     def is_expired(self):
         """
         Returns True if the trial has passed its expiry date and is still marked active.
-        Used by the dashboard to flag unconverted/uncanceled trials.
+        Used by refresh_entries() to automatically mark trials as expired.
         """
         return self.status == 'active' and self.expiry_date < date.today()
 
@@ -157,6 +157,7 @@ class Reminder(db.Model):
         due_date      : The deadline date for the task.
         reminder_days : How many days before due_date to send an email alert.
         status        : Current state — 'pending' or 'done'.
+        notes         : Optional free-text notes, also shown in the reminder email.
 
     Properties:
         is_overdue    : Returns True if due_date has passed and status is still pending.
@@ -175,6 +176,6 @@ class Reminder(db.Model):
     def is_overdue(self):
         """
         Returns True if the due date has passed and the task is still pending.
-        Used by the dashboard to highlight overdue reminders.
+        Used by the General Tasks page to highlight overdue tasks.
         """
-        return self.status == 'pending' and self.due_date <= date.today()
+        return self.status == 'pending' and self.due_date < date.today()

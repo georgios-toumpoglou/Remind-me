@@ -3,7 +3,7 @@ RemindME - Subscription & Task Reminder Web Application
 ========================================================
 A Flask-based web application that helps users track their subscriptions,
 free trials, and personal reminders. Features user authentication,
-email notifications via SendGrid, and automated renewal alerts.
+email notifications via Brevo, and automated renewal alerts.
 
 Author  : Georgios Toumpoglou
 Stack   : Python, Flask, SQLAlchemy, PostgreSQL (Supabase), Bootstrap 5
@@ -15,14 +15,17 @@ from datetime import date, datetime
 from dateutil.relativedelta import relativedelta
 from flask import Flask, render_template, redirect, url_for, flash, request
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
-from flask_wtf import FlaskForm
-from wtforms import StringField, PasswordField, SelectField, SubmitField, FloatField, BooleanField, TextAreaField, DateField
-from wtforms.validators import DataRequired, Email, EqualTo, Length, NumberRange, ValidationError
+from flask_wtf.csrf import CSRFProtect, CSRFError
+from markupsafe import escape
 from werkzeug.security import generate_password_hash, check_password_hash
 from dotenv import load_dotenv
 
 # Import db instance and all models from models.py
 from models import db, User, Subscription, FreeTrial, Reminder
+
+# Import all forms from forms.py
+from forms import (RegisterForm, LoginForm, SubscriptionAddForm, SubscriptionEditForm,
+                   FreeTrialAddForm, FreeTrialEditForm, TaskAddForm, TaskEditForm)
 
 # Load environment variables from .env file (SECRET_KEY, DATABASE_URL)
 load_dotenv()
@@ -40,6 +43,9 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False  # Suppresses deprecation w
 # Bind the SQLAlchemy db instance (defined in models.py) to this Flask app.
 db.init_app(app)
 
+# Require a valid CSRF token on every POST request, including delete, renew and done.
+csrf = CSRFProtect(app)
+
 # Flask-Login manages user sessions (login, logout, @login_required protection).
 login_manager = LoginManager(app)
 login_manager.login_view             = 'login'
@@ -56,6 +62,13 @@ def load_user(user_id):
     return db.session.get(User, int(user_id))
 
 
+@app.errorhandler(CSRFError)
+def handle_csrf_error(error):
+    """Shows a friendly message when a form was left open too long and its token expired."""
+    flash('This page was open for too long. Please try again.', 'warning')
+    return redirect(url_for('dashboard' if current_user.is_authenticated else 'index'))
+
+
 # ── Helper — currency symbol ───────────────────────────────────────────────────
 def get_currency_symbol(currency):
     """Returns the currency symbol for the given currency code."""
@@ -67,148 +80,52 @@ def advance_renewal_date(sub):
     """
     If a subscription has auto-renew ON and its renewal date has passed,
     advances the renewal date by 1 month (monthly) or 1 year (yearly)
-    until it is in the future. Simulates automatic renewal behaviour.
+    until it is today or later. Simulates automatic renewal behaviour.
     """
-    if sub.auto_renew and sub.status == 'active' and sub.renewal_date <= date.today():
+    if sub.auto_renew and sub.status == 'active' and sub.renewal_date < date.today():
         if sub.billing_cycle == 'monthly':
-            while sub.renewal_date <= date.today():
+            while sub.renewal_date < date.today():
                 sub.renewal_date += relativedelta(months=1)
         else:
-            while sub.renewal_date <= date.today():
+            while sub.renewal_date < date.today():
                 sub.renewal_date += relativedelta(years=1)
 
 
-# ── Forms (Flask-WTF) ──────────────────────────────────────────────────────────
-CATEGORIES = [
-    ('Entertainment', 'Entertainment'), ('Music', 'Music'),
-    ('Gaming', 'Gaming'), ('Software & Productivity', 'Software & Productivity'),
-    ('Cloud Storage', 'Cloud Storage'), ('News & Media', 'News & Media'),
-    ('Health & Fitness', 'Health & Fitness'), ('Education', 'Education'),
-    ('Food & Delivery', 'Food & Delivery'), ('Shopping', 'Shopping'),
-    ('Finance', 'Finance'), ('VPN & Security', 'VPN & Security'),
-    ('Other', 'Other')
-]
-
-REMINDER_CHOICES = [
-    ('1', '1 day before'), ('3', '3 days before'), ('7', '7 days before'),
-    ('14', '14 days before'), ('30', '30 days before')
-]
-
-
-class RegisterForm(FlaskForm):
+# ── Helper — bring a user's entries up to date ─────────────────────────────────
+def refresh_entries(user_id):
     """
-    Registration form.
-    Collects name, email, preferred currency, and password (with confirmation).
-    Currency is set once here and applies to all subscription entries for this user.
+    Expires overdue subscriptions (auto-renew OFF) and free trials, and advances
+    the renewal date of auto-renewing subscriptions.
+    Used by the dashboard, the list pages and notifier.py, so the rules live in one place.
     """
-    name     = StringField('Full Name',          validators=[DataRequired(), Length(min=2, max=100)])
-    email    = StringField('Email',              validators=[DataRequired(), Email()])
-    currency = SelectField('Currency',           choices=[('EUR', '€ Euro'), ('USD', '$ US Dollar'), ('GBP', '£ British Pound')])
-    password = PasswordField('Password',         validators=[DataRequired(), Length(min=6, message='Password must be at least 6 characters.')])
-    confirm  = PasswordField('Confirm Password', validators=[DataRequired(), EqualTo('password', message='Passwords must match.')])
-    submit   = SubmitField('Create Account')
+    for sub in Subscription.query.filter_by(user_id=user_id, status='active').all():
+        if sub.is_expired:
+            sub.status = 'expired'
+        advance_renewal_date(sub)
+
+    for trial in FreeTrial.query.filter_by(user_id=user_id, status='active').all():
+        if trial.is_expired:
+            trial.status = 'expired'
+
+    db.session.commit()
 
 
-class LoginForm(FlaskForm):
-    """
-    Login form.
-    Authenticates the user by email and password against the stored hash.
-    """
-    email    = StringField('Email',      validators=[DataRequired(), Email()])
-    password = PasswordField('Password', validators=[DataRequired()])
-    submit   = SubmitField('Log In')
+# ── Helpers — wording for the number of days left ──────────────────────────────
+def days_text(days_left):
+    """Text used inside a sentence: 'today', 'in 1 day' or 'in 5 days'."""
+    if days_left == 0:
+        return 'today'
+    return f'in {days_left} day{"s" if days_left != 1 else ""}'
 
 
-class SubscriptionAddForm(FlaskForm):
-    """
-    Add new subscription form.
-    All fields map directly to the Subscription model.
-    """
-    name          = StringField('Name',          validators=[DataRequired(), Length(max=100)])
-    category      = SelectField('Category',      choices=CATEGORIES)
-    billing_cycle = SelectField('Billing',       choices=[('monthly', 'Monthly'), ('yearly', 'Yearly')])
-    cost          = FloatField('Cost',           validators=[DataRequired(), NumberRange(min=0.01, message='Cost must be greater than 0.')])
-    renewal_date  = DateField('Renewal Date',    validators=[DataRequired()])
-    reminder_days = SelectField('Remind me',     choices=REMINDER_CHOICES)
-    auto_renew    = BooleanField('Auto-Renew')
-    notes         = TextAreaField('Notes',       validators=[Length(max=500)])
-    submit        = SubmitField('Add Subscription')
+def days_badge(days_left):
+    """Text used in the coloured badge: 'Overdue', 'Today' or '5 days left'."""
+    if days_left < 0:
+        return 'Overdue'
+    if days_left == 0:
+        return 'Today'
+    return f'{days_left} day{"s" if days_left != 1 else ""} left'
 
-    def validate_renewal_date(self, field):
-        """Prevents adding a subscription with a renewal date in the past or today."""
-        if field.data and field.data <= date.today():
-            raise ValidationError('Renewal date must be in the future.')
-
-
-class SubscriptionEditForm(FlaskForm):
-    """
-    Edit existing subscription form.
-    Same fields as Add, with the addition of Status so the user
-    can manually set a subscription to Canceled.
-    """
-    name          = StringField('Name',          validators=[DataRequired(), Length(max=100)])
-    category      = SelectField('Category',      choices=CATEGORIES)
-    billing_cycle = SelectField('Billing',       choices=[('monthly', 'Monthly'), ('yearly', 'Yearly')])
-    cost          = FloatField('Cost',           validators=[DataRequired(), NumberRange(min=0.01)])
-    renewal_date  = DateField('Renewal Date',    validators=[DataRequired()])
-    reminder_days = SelectField('Remind me',     choices=REMINDER_CHOICES)
-    status        = SelectField('Status',        choices=[('active', 'Active'), ('canceled', 'Canceled')])
-    # Note: 'Expired' is set automatically by the app when renewal_date passes and auto_renew is OFF.
-    auto_renew    = BooleanField('Auto-Renew')
-    notes         = TextAreaField('Notes',       validators=[Length(max=500)])
-    submit        = SubmitField('Save Changes')
-
-
-
-
-class FreeTrialAddForm(FlaskForm):
-    # Add new free trial form.
-    # expiry_date is calculated automatically: start_date + trial_days.
-    name          = StringField('Name',            validators=[DataRequired(), Length(max=100)])
-    trial_type    = SelectField('Type',            choices=[('service', 'Service (recurring after trial)'), ('one_time', 'One-time purchase')])
-    trial_days    = SelectField('Trial Duration',  choices=[('7', '7 days'), ('14', '14 days'), ('30', '30 days')])
-    start_date    = DateField('Start Date',        validators=[DataRequired()])
-    cost_after    = FloatField('Cost after trial (type 0 if free)', validators=[DataRequired(), NumberRange(min=0)], default=0)
-    reminder_days = SelectField('Remind me',       choices=REMINDER_CHOICES, default='3')
-    submit        = SubmitField('Add Free Trial')
-
-
-class FreeTrialEditForm(FlaskForm):
-    # Edit existing free trial form.
-    # Includes status so user can manually set Canceled or Converted.
-    name          = StringField('Name',            validators=[DataRequired(), Length(max=100)])
-    trial_type    = SelectField('Type',            choices=[('service', 'Service (recurring after trial)'), ('one_time', 'One-time purchase')])
-    trial_days    = SelectField('Trial Duration',  choices=[('7', '7 days'), ('14', '14 days'), ('30', '30 days')])
-    start_date    = DateField('Start Date',        validators=[DataRequired()])
-    cost_after    = FloatField('Cost after trial (type 0 if free)', validators=[DataRequired(), NumberRange(min=0)], default=0)
-    reminder_days = SelectField('Remind me',       choices=REMINDER_CHOICES)
-    status        = SelectField('Status',          choices=[('active', 'Active'), ('canceled', 'Canceled'), ('converted', 'Converted')])
-    submit        = SubmitField('Save Changes')
-
-
-
-class TaskAddForm(FlaskForm):
-    # Add new general task form.
-    title         = StringField('Task',      validators=[DataRequired(), Length(max=200)])
-    due_date      = DateField('Due Date',    validators=[DataRequired()])
-    reminder_days = SelectField('Remind me', choices=REMINDER_CHOICES)
-    notes         = TextAreaField('Notes',   validators=[Length(max=500)])
-    submit        = SubmitField('Add Task')
-
-    def validate_due_date(self, field):
-        """Prevents adding a task with a due date in the past or today."""
-        if field.data and field.data <= date.today():
-            raise ValidationError('Due date must be in the future.')
-
-
-class TaskEditForm(FlaskForm):
-    # Edit existing task form.
-    title         = StringField('Task',      validators=[DataRequired(), Length(max=200)])
-    due_date      = DateField('Due Date',    validators=[DataRequired()])
-    reminder_days = SelectField('Remind me', choices=REMINDER_CHOICES)
-    notes         = TextAreaField('Notes',   validators=[Length(max=500)])
-    status        = SelectField('Status',    choices=[('pending', 'Pending'), ('done', 'Done')])
-    submit        = SubmitField('Save Changes')
 
 # ── Routes — Auth ──────────────────────────────────────────────────────────────
 @app.route('/')
@@ -315,36 +232,31 @@ def dashboard():
     """
     notifications = []
 
-    # Check subscriptions — auto-expire or auto-advance, then collect upcoming renewals
+    # Expire or advance anything whose date has passed, then collect what is coming up
+    refresh_entries(current_user.id)
+
+    # Check subscriptions — collect upcoming renewals
     subs = Subscription.query.filter_by(user_id=current_user.id).all()
     for sub in subs:
-
-        # Auto-expire: renewal date passed and auto-renew is OFF
-        if sub.is_expired and sub.status == 'active':
-            sub.status = 'expired'
-            db.session.commit()
-
-        # Auto-advance: renewal date passed and auto-renew is ON
-        advance_renewal_date(sub)
-        db.session.commit()
 
         # Notify if active and renewal is within reminder_days
         if sub.status == 'active':
             days_left = (sub.renewal_date - date.today()).days
-            if 1 <= days_left <= sub.reminder_days:
+            if days_left <= sub.reminder_days:
                 symbol = get_currency_symbol(current_user.currency)
                 notifications.append({
                     'type'       : 'subscription',
-                    'message'    : f'Your <strong>{sub.name}</strong> subscription renews in <strong>{days_left} day{"s" if days_left != 1 else ""}</strong> ({sub.renewal_date.strftime("%d/%m/%Y")}).',
+                    'message'    : f'Your <strong>{escape(sub.name)}</strong> subscription renews <strong>{days_text(days_left)}</strong> ({sub.renewal_date.strftime("%d/%m/%Y")}).',
                     'description': f'{"Auto-renewal is ON." if sub.auto_renew else "Auto-renewal is OFF — remember to renew manually!"} Cost: {symbol}{sub.cost:.2f}',
-                    'days_left'  : days_left
+                    'days_left'  : days_left,
+                    'badge'      : days_badge(days_left)
                 })
 
     # Check free trials — collect expiring trials
     trials = FreeTrial.query.filter_by(user_id=current_user.id, status='active').all()
     for trial in trials:
         days_left = (trial.expiry_date - date.today()).days
-        if 1 <= days_left <= trial.reminder_days:
+        if days_left <= trial.reminder_days:
             symbol = get_currency_symbol(current_user.currency)
             if trial.cost_after:
                 if trial.trial_type == 'service':
@@ -355,21 +267,25 @@ def dashboard():
                 cost_info = 'No charge after expiry.'
             notifications.append({
                 'type'       : 'free_trial',
-                'message'    : f'Your free trial of <strong>{trial.name}</strong> expires in <strong>{days_left} day{"s" if days_left != 1 else ""}</strong> ({trial.expiry_date.strftime("%d/%m/%Y")}).',
+                'message'    : f'Your free trial of <strong>{escape(trial.name)}</strong> expires <strong>{days_text(days_left)}</strong> ({trial.expiry_date.strftime("%d/%m/%Y")}).',
                 'description': cost_info,
-                'days_left'  : days_left
+                'days_left'  : days_left,
+                'badge'      : days_badge(days_left)
             })
 
-    # Check reminders — collect upcoming tasks
+    # Check reminders — collect upcoming, due and overdue tasks
     reminders = Reminder.query.filter_by(user_id=current_user.id, status='pending').all()
     for reminder in reminders:
         days_left = (reminder.due_date - date.today()).days
-        if 1 <= days_left <= reminder.reminder_days:
+        if days_left <= reminder.reminder_days:
+            # An overdue task stays on the dashboard until it is marked as done
+            when = days_text(days_left) if days_left >= 0 else 'overdue'
             notifications.append({
                 'type'       : 'general_task',
-                'message'    : f'Reminder: <strong>{reminder.title}</strong> is due in <strong>{days_left} day{"s" if days_left != 1 else ""}</strong> ({reminder.due_date.strftime("%d/%m/%Y")}).',
+                'message'    : f'Reminder: <strong>{escape(reminder.title)}</strong> is {"due " if days_left >= 0 else ""}<strong>{when}</strong> ({reminder.due_date.strftime("%d/%m/%Y")}).',
                 'description': 'Mark it as done once completed.',
-                'days_left'  : days_left
+                'days_left'  : days_left,
+                'badge'      : days_badge(days_left)
             })
 
     # Sort notifications by urgency — most urgent first
@@ -388,16 +304,8 @@ def subscriptions():
     renewal dates for auto-renewing subscriptions.
     Calculates monthly and yearly cost totals for active subscriptions.
     """
+    refresh_entries(current_user.id)
     subs = Subscription.query.filter_by(user_id=current_user.id).all()
-
-    for sub in subs:
-        # Auto-expire any overdue subscriptions with auto-renew OFF
-        if sub.is_expired and sub.status == 'active':
-            sub.status = 'expired'
-        # Auto-advance renewal date for subscriptions with auto-renew ON
-        advance_renewal_date(sub)
-
-    db.session.commit()
 
     # Calculate summary costs:
     # Monthly cost = sum of all monthly subscriptions only
@@ -476,6 +384,9 @@ def edit_subscription(sub_id):
         sub.renewal_date  = form.renewal_date.data
         sub.auto_renew    = form.auto_renew.data
         sub.status        = form.status.data
+        # An expired subscription becomes active again when it gets a new date
+        if sub.status == 'expired' and sub.renewal_date >= date.today():
+            sub.status = 'active'
         sub.reminder_days = int(form.reminder_days.data)
         sub.notes         = form.notes.data or None
         db.session.commit()
@@ -521,12 +432,18 @@ def renew_subscription(sub_id):
     and restoring the status to active.
     """
     sub      = Subscription.query.filter_by(id=sub_id, user_id=current_user.id).first_or_404()
-    new_date = request.form.get('renewal_date')
-    if new_date:
-        sub.renewal_date = datetime.strptime(new_date, '%Y-%m-%d').date()
+    try:
+        new_date = datetime.strptime(request.form.get('renewal_date', ''), '%Y-%m-%d').date()
+    except ValueError:
+        new_date = None  # missing or malformed date
+
+    if new_date and new_date > date.today():
+        sub.renewal_date = new_date
         sub.status       = 'active'
         db.session.commit()
         flash(f'"{sub.name}" renewed successfully!', 'success')
+    else:
+        flash('Renewal date must be in the future.', 'error')
     return redirect(url_for('subscriptions'))
 
 
@@ -540,13 +457,8 @@ def free_trials():
     Displays all free trials for the current user.
     Auto-expires trials where expiry_date has passed and status is still active.
     """
+    refresh_entries(current_user.id)
     trials = FreeTrial.query.filter_by(user_id=current_user.id).all()
-
-    # Auto-expire any trials whose expiry date has passed or is today
-    for trial in trials:
-        if trial.status == 'active' and trial.expiry_date <= date.today():
-            trial.status = 'expired'
-    db.session.commit()
 
     return render_template('free_trials.html',
                            trials          = trials,
@@ -613,11 +525,10 @@ def edit_free_trial(trial_id):
         trial.expiry_date   = new_expiry
         trial.cost_after    = form.cost_after.data if form.cost_after.data > 0 else None
         trial.reminder_days = int(form.reminder_days.data)
-        # Auto-restore to active if new expiry date is in the future
-        if new_expiry > date.today():
+        trial.status        = form.status.data
+        # An expired trial becomes active again when its new expiry date has not passed
+        if trial.status == 'expired' and new_expiry >= date.today():
             trial.status = 'active'
-        else:
-            trial.status = form.status.data
         db.session.commit()
         flash(f'"{trial.name}" updated successfully!', 'success')
         return redirect(url_for('free_trials'))
@@ -652,8 +563,8 @@ def delete_free_trial(trial_id):
 @app.route('/general-tasks')
 @login_required
 def general_tasks():
-    """Displays all general tasks for the current user, sorted by due date."""
-    tasks = Reminder.query.filter_by(user_id=current_user.id).order_by(Reminder.due_date).all()
+    """Displays all general tasks for the current user: pending first, then done, sorted by due date."""
+    tasks = Reminder.query.filter_by(user_id=current_user.id).order_by(Reminder.status.desc(), Reminder.due_date).all()
     return render_template('general_tasks.html',
                            tasks    = tasks,
                            form_add = TaskAddForm(),
@@ -679,7 +590,7 @@ def add_task():
         flash(f'"{new_task.title}" added successfully!', 'success')
         return redirect(url_for('general_tasks'))
 
-    tasks = Reminder.query.filter_by(user_id=current_user.id).order_by(Reminder.due_date).all()
+    tasks = Reminder.query.filter_by(user_id=current_user.id).order_by(Reminder.status.desc(), Reminder.due_date).all()
     return render_template('general_tasks.html',
                            tasks    = tasks,
                            form_add = form,
@@ -705,7 +616,7 @@ def edit_task(task_id):
         flash(f'"{task.title}" updated successfully!', 'success')
         return redirect(url_for('general_tasks'))
 
-    tasks = Reminder.query.filter_by(user_id=current_user.id).order_by(Reminder.due_date).all()
+    tasks = Reminder.query.filter_by(user_id=current_user.id).order_by(Reminder.status.desc(), Reminder.due_date).all()
     return render_template('general_tasks.html',
                            tasks     = tasks,
                            form_add  = TaskAddForm(),

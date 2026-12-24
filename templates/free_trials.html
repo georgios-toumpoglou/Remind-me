@@ -159,7 +159,7 @@
         .status-converted { background-color: var(--blue);  color: var(--white); }
         .status-expired   { background-color: #9e9e9e;      color: var(--white); }
 
-        /* Urgency indicator — red background on header when <= 3 days left */
+        /* Urgency indicator — red background on header when expired or <= 3 days left */
         .acc-item.urgent .acc-header { background-color: #fdecea; }
         .acc-item.urgent .acc-field  { color: #c0392b; }
         .acc-item.urgent .acc-index  { background-color: #e05c5c; }
@@ -225,7 +225,7 @@
         .modal-content  { border-radius: 14px; border: none; }
         .modal-header   { background-color: var(--cyan); border-radius: 14px 14px 0 0; border-bottom: none; padding: 20px 24px 16px; }
         .modal-title    { font-weight: 800; font-size: 1.2rem; color: var(--white); }
-        .btn-close      { filter: brightness(0) invert(1); }
+        .modal .btn-close { filter: brightness(0) invert(1); }
         .modal-body     { padding: 24px; }
         .form-label     { font-weight: 600; font-size: 0.9rem; color: var(--dark); margin-bottom: 4px; }
         .form-control, .form-select {
@@ -353,11 +353,11 @@
             {% for trial in trials %}
 
             <!--
-                Cards with <= 3 days remaining get the 'urgent' class
+                Expired trials and active ones with <= 3 days remaining get the 'urgent' class
                 which highlights the header row in red as a visual warning.
             -->
             {% set days_left = (trial.expiry_date - today).days %}
-            <div class="acc-item {{ 'urgent' if trial.status == 'expired' else '' }}"
+            <div class="acc-item {{ 'urgent' if trial.status == 'expired' or (trial.status == 'active' and days_left <= 3) else '' }}"
                  id="acc-{{ trial.id }}">
 
                 <!-- Header -->
@@ -396,16 +396,16 @@
                             </p>
                             <p class="detail-row"><strong>Cost after trial:</strong> {{ currency_symbol + "%.2f"|format(trial.cost_after) if trial.cost_after else 'Free / N/A' }}</p>
                             <p class="detail-row"><strong>Status:</strong> {{ trial.status | capitalize }}</p>
-                            <p class="detail-row"><strong>Remind me:</strong> {{ trial.reminder_days }} days before</p>
+                            <p class="detail-row"><strong>Remind me:</strong> {{ trial.reminder_days }} day{{ 's' if trial.reminder_days != 1 else '' }} before</p>
                         </div>
                     </div>
 
                     <div class="acc-actions">
                         <button class="btn-edit"
-                                onclick="openEditModal({{ trial.id }}, '{{ trial.name }}', '{{ trial.trial_type }}', {{ trial.trial_days }}, '{{ trial.start_date }}', {{ trial.cost_after if trial.cost_after else 0 }}, '{{ trial.status }}', {{ trial.reminder_days }})">
+                                onclick='openEditModal({{ trial.id }}, {{ trial.name | tojson }}, "{{ trial.trial_type }}", {{ trial.trial_days }}, "{{ trial.start_date }}", {{ trial.cost_after if trial.cost_after else 0 }}, "{{ trial.status }}", {{ trial.reminder_days }})'>
                             <i class="bi bi-pencil-fill me-1"></i>Edit
                         </button>
-                        <button class="btn-delete" onclick="openDeleteModal({{ trial.id }}, '{{ trial.name }}')">
+                        <button class="btn-delete" onclick='openDeleteModal({{ trial.id }}, {{ trial.name | tojson }})'>
                             <i class="bi bi-trash me-1"></i>Delete
                         </button>
                     </div>
@@ -500,30 +500,37 @@
                         <div class="col-12 col-md-6">
                             {{ form_edit.name.label(class="form-label") }}
                             {{ form_edit.name(class="form-control") }}
+                            {% for error in form_edit.name.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.trial_type.label(class="form-label") }}
                             {{ form_edit.trial_type(class="form-select") }}
+                            {% for error in form_edit.trial_type.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.trial_days.label(class="form-label") }}
                             {{ form_edit.trial_days(class="form-select") }}
+                            {% for error in form_edit.trial_days.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.start_date.label(class="form-label") }}
                             {{ form_edit.start_date(class="form-control") }}
+                            {% for error in form_edit.start_date.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.cost_after.label(class="form-label") }}
                             {{ form_edit.cost_after(class="form-control") }}
+                            {% for error in form_edit.cost_after.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.reminder_days.label(class="form-label") }}
                             {{ form_edit.reminder_days(class="form-select") }}
+                            {% for error in form_edit.reminder_days.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                         <div class="col-12 col-md-6">
                             {{ form_edit.status.label(class="form-label") }}
                             {{ form_edit.status(class="form-select") }}
+                            {% for error in form_edit.status.errors %}<div class="field-error">{{ error }}</div>{% endfor %}
                         </div>
                     </div>
                     <div class="mt-4">{{ form_edit.submit(class="btn-modal-submit") }}</div>
@@ -584,6 +591,10 @@
     function openEditModal(id, name, trialType, trialDays, startDate, costAfter, status, reminderDays) {
         const form = document.getElementById('editTrialForm');
         form.action = '/free-trials/edit/' + id;
+        // Remove error messages left over from a previous failed save
+        form.querySelectorAll('.field-error').forEach(el => el.remove());
+        // "Expired" is a valid choice only for entries that have already expired
+        form.querySelector('[name="status"] option[value="expired"]').hidden = status !== 'expired';
         form.querySelector('[name="name"]').value          = name;
         form.querySelector('[name="cost_after"]').value    = costAfter;
         form.querySelector('[name="start_date"]').value    = startDate;

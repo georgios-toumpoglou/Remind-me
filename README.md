@@ -35,12 +35,12 @@ A web app that keeps track of your subscriptions, free trials and personal tasks
 
 ## How the email reminders work
 
-Reminders are handled by a separate script (`notifier.py`) that runs once a day as a **Render Cron Job**. It loads the Flask app context, checks every user's subscriptions, free trials and tasks, and collects the items that fall inside each item's reminder window. If there is anything to report, it sends one HTML summary email per user through the **SendGrid API**.
+Reminders are handled by a separate script (`notifier.py`) that runs once a day as a **Render Cron Job**. It loads the Flask app context, checks every user's subscriptions, free trials and tasks, and collects the items that need a reminder: when an item's reminder window opens, on each of the last 3 days, and on the day itself. If there is anything to report, it sends one HTML summary email per user through the **Brevo API**.
 
 ## Tech stack
 
 - **Backend:** Python, Flask, Flask-SQLAlchemy, Flask-Login, Flask-WTF
-- **Email:** SendGrid API
+- **Email:** Brevo API
 - **Scheduling:** Render Cron Job
 - **Frontend:** HTML, CSS, JavaScript, Bootstrap 5
 - **Database:** PostgreSQL on Supabase (production), SQLite (local development)
@@ -80,20 +80,22 @@ Create a `.env` file in the project folder (it is loaded automatically and exclu
 ```env
 SECRET_KEY=your-secret-key
 DATABASE_URL=postgresql://user:password@host:5432/dbname
-SENDGRID_API_KEY=your-sendgrid-api-key
-SENDGRID_FROM_EMAIL=your-verified-sender@example.com
+BREVO_API_KEY=your-brevo-api-key
+BREVO_FROM_EMAIL=your-verified-sender@example.com
 TEST_MODE=False
+TEST_EMAIL=
 ```
 
 | Variable | Description | Required |
 |---|---|---|
 | `SECRET_KEY` | Flask secret key for sessions and forms | Recommended |
 | `DATABASE_URL` | PostgreSQL connection string (falls back to a local SQLite file if not set) | No |
-| `SENDGRID_API_KEY` | API key from [SendGrid](https://sendgrid.com), needed only for the reminder emails | For emails |
-| `SENDGRID_FROM_EMAIL` | Verified sender address in SendGrid | For emails |
-| `TEST_MODE` | Set to `True` to send all reminders immediately, ignoring the reminder windows (useful for testing) | No |
+| `BREVO_API_KEY` | API key from [Brevo](https://www.brevo.com), needed only for the reminder emails | For emails |
+| `BREVO_FROM_EMAIL` | Verified sender address in Brevo | For emails |
+| `TEST_MODE` | Set to `True` to include every active entry, ignoring the reminder dates (useful for testing) | No |
+| `TEST_EMAIL` | With `TEST_MODE=True`, check only the user with this email | No |
 
-The web app itself works without SendGrid. The SendGrid variables are only needed to send the reminder emails.
+The web app itself works without the Brevo variables. They are only needed to send the reminder emails.
 
 ## Live demo
 

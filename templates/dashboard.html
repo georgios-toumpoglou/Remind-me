@@ -160,6 +160,7 @@
             font-weight: 400;
             color: var(--dark);
             opacity: 0.85;
+            margin-bottom: 0;  /* overrides Bootstrap's 1rem, keeps the text centred */
         }
 
         /* Urgency badge — shown when <= 3 days remaining */
@@ -167,7 +168,7 @@
             font-size: 0.72rem;
             font-weight: 700;
             background-color: var(--cyan);
-            color: var(--white);
+            color: var(--dark);
             border-radius: 20px;
             padding: 3px 12px;
             white-space: nowrap;
@@ -175,6 +176,7 @@
         }
         .notif-badge.urgent {
             background-color: #e05c5c;  /* red for very urgent (<=3 days) */
+            color: var(--white);
         }
 
         /* Empty state — shown when there are no notifications */
@@ -329,9 +331,9 @@
                             <p class="notif-desc">{{ notif.description }}</p>
                         </div>
 
-                        <!-- Days remaining badge — red if <= 3 days -->
+                        <!-- Days remaining badge — red if <= 3 days, due today or overdue -->
                         <span class="notif-badge {{ 'urgent' if notif.days_left <= 3 else '' }}">
-                            {{ notif.days_left }} day{{ 's' if notif.days_left != 1 else '' }} left
+                            {{ notif.badge }}
                         </span>
 
                     </div>
